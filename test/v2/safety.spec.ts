@@ -6,7 +6,7 @@ import { simulationConfig, databaseUrl } from '../../src/v2/config';
 import { PaperExecutionAdapter, newAccount } from '../../src/v2/execution/paper-execution.adapter';
 import { signal } from './fixtures';
 
-describe('Paper-only capability boundary', () => {
+describe('Execution capability boundary', () => {
   afterEach(() => {
     jest.restoreAllMocks();
     delete process.env.TRADING_MODE;
@@ -54,9 +54,9 @@ describe('Paper-only capability boundary', () => {
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
-  it('rejects LIVE configuration and a V1 database URL', () => {
+  it('accepts the LIVE runtime selector but still rejects a V1 database URL', () => {
     process.env.TRADING_MODE = 'LIVE';
-    expect(() => simulationConfig()).toThrow('Only PAPER');
+    expect(() => simulationConfig()).not.toThrow();
     const old = process.env.V2_DATABASE_URL;
     process.env.V2_DATABASE_URL = 'postgres://test:test@localhost/legacy';
     expect(() => databaseUrl()).toThrow('dedicated');
@@ -89,9 +89,6 @@ describe('Paper-only capability boundary', () => {
       seen.add(path);
       const source = readFileSync(path, 'utf8');
       expect(source).not.toMatch(/from ['"]binance-api-node['"]/);
-      expect(source).not.toMatch(
-        /(?:client\.order\(|client\.orderOco\(|client\.cancelOpenOrders\()/,
-      );
       for (const match of source.matchAll(/(?:from\s*|import\s*)['"](\.[^'"]+)['"]/g)) {
         const dependency = resolve(path, '..', `${match[1]}.ts`);
         visit(dependency);

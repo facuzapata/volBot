@@ -15,6 +15,7 @@ import { causalLiquidity, remainingLiquidity } from './causal-liquidity';
 import { executionPrice } from './pricing';
 import { assessExecutionRisk } from '../risk/execution-risk';
 import { observeDynamicPrice, PriceObservation } from './dynamic-take-profit';
+import type { BinanceTrade } from './binance-spot.client';
 
 const d = (n: Decimal.Value) => new Decimal(n);
 const str = (n: Decimal.Value) => d(n).toFixed(12);
@@ -277,15 +278,16 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
       this.cancel(s, o.id, at);
     if(floor(p.quantity,p.config.stepSize).lt(p.config.minQty)){p.status='DUST';return;}
     const id = `${p.id}:exit:${s.orders.filter((o) => o.positionId === p.id && o.side === 'SELL').length}`;
+    const effectiveType = p.executionMode === 'LIVE' && type === 'LIMIT' ? 'MARKET' : type;
     const o: ExchangeOrder = {
       id,
       accountId: s.account.id,
       positionId: p.id,
       signalId: p.signalId,
       side: 'SELL',
-      type,
+      type: effectiveType,
       executionMode: p.executionMode ?? 'PAPER',
-      limitPrice: limitPrice ? str(d(limitPrice).div(p.config.tickSize).ceil().mul(p.config.tickSize)) : undefined,
+      limitPrice: effectiveType === 'LIMIT' && limitPrice ? str(d(limitPrice).div(p.config.tickSize).ceil().mul(p.config.tickSize)) : undefined,
       quantity: str(floor(p.quantity, p.config.stepSize)),
       filledQuantity: '0',
       reservedQuote: '0',
@@ -343,14 +345,14 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
       const targetOnly = isTargetOnlyPosition(p);
       if(!targetOnly&&d(p.quantity).gt(0)&&(!d(p.stopLoss).isFinite()||d(p.stopLoss).lte(0))){
         const exit=this.requestExit(s,p.id,candle.closeTime,'UNSAFE_PROTECTION','PROTECTION');
-        if(exit)this.execute(s,exit.id,candle.close,candle.closeTime,budget,'CLOSE');
+        if(exit && p.executionMode === 'PAPER') this.execute(s,exit.id,candle.close,candle.closeTime,budget,'CLOSE');
         continue;
       }
       // A previously submitted market entry eligible at the open exists before this bar's extremes.
       if (allowEntryFills(p.id) && !s.orders.some(o => o.positionId === p.id && o.side === 'SELL' && isOrderOpen(o))) {
-        for (const order of s.orders.filter(o => o.positionId === p.id && o.side === 'BUY' && isOrderOpen(o) && o.createdAt <= candle.openTime)) {
-          this.execute(s, order.id, candle.open, candle.openTime, budget,'OPEN');
-        }
+        if (p.executionMode === 'PAPER')
+          for (const order of s.orders.filter(o => o.positionId === p.id && o.side === 'BUY' && isOrderOpen(o) && o.createdAt <= candle.openTime))
+            this.execute(s, order.id, candle.open, candle.openTime, budget,'OPEN');
       }
       const dynamic = p.strategy === 'btc-v6' && targetOnly && !!p.dynamicTakeProfit;
       const sellPending = s.orders.find(
@@ -396,8 +398,9 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
       if (exit) {
         if (exit.type === 'LIMIT')
           price = candle.high >= Number(exit.limitPrice) ? Number(exit.limitPrice) : candle.close;
-        this.execute(s, exit.id, price, candle.closeTime, budget,exit.reason==='STOP_LOSS'||exit.reason==='TAKE_PROFIT'?'INTRABAR':'CLOSE');
-      } else if (allowEntryFills(p.id)) {
+        if (p.executionMode === 'PAPER')
+          this.execute(s, exit.id, price, candle.closeTime, budget,exit.reason==='STOP_LOSS'||exit.reason==='TAKE_PROFIT'?'INTRABAR':'CLOSE');
+      } else if (p.executionMode === 'PAPER' && allowEntryFills(p.id)) {
         for (const o of s.orders.filter(
           (o) => o.positionId === p.id && o.side === 'BUY' && isOrderOpen(o) && o.createdAt > candle.openTime,
         )) {
@@ -421,6 +424,71 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
     if (o) terminal(s, o, 'CANCELLED', at, 'CANCELLED');
     const p = o && s.positions.find((x) => x.id === o.positionId);
     if (p && o.side === 'SELL' && d(p.quantity).gt(0)) p.status = 'OPEN';
+    this.assertInvariants(s);
+  }
+  reject(s: AccountState, orderId: string, at: number, reason: string): void {
+    const o = s.orders.find((x) => x.id === orderId);
+    if (o) terminal(s, o, 'REJECTED', at, reason);
+  }
+  releaseExternalReservation(s: AccountState, orderId: string): void {
+    const o = s.orders.find((x) => x.id === orderId);
+    if (!o || o.side !== 'BUY' || d(o.reservedQuote).lte(0)) return;
+    const release = d(o.reservedQuote);
+    s.account.available = str(d(s.account.available).plus(release));
+    s.account.reserved = str(Decimal.max(0, d(s.account.reserved).minus(release)));
+    o.reservedQuote = '0';
+    s.ledger.push({ id: `${o.id}:live-release`, orderId: o.id, positionId: o.positionId, asset: 'USDT', availableDelta: str(release), reservedDelta: str(release.neg()), reason: 'LIVE_RELEASE', at: Date.now() });
+    this.assertInvariants(s);
+  }
+  recordExternalFill(s: AccountState, orderId: string, trade: BinanceTrade, at: number): void {
+    const o = s.orders.find((x) => x.id === orderId);
+    const p = o && s.positions.find((x) => x.id === o.positionId);
+    if (!o || !p) return;
+    const fillId = `binance:${trade.id ?? trade.tradeId ?? `${orderId}:${trade.price}:${trade.qty}`}`;
+    if (s.fills.some((x) => x.id === fillId)) return;
+    const qty = d(trade.qty), price = d(trade.price), quote = d(trade.quoteQty || qty.mul(price));
+    const fee = d(trade.commission || 0);
+    if (![qty, price, quote, fee].every((x) => x.isFinite()) || qty.lte(0) || price.lte(0)) return;
+    const baseFee = trade.commissionAsset === 'BTC';
+    const feeQuote = trade.commissionAsset === 'USDT' ? fee : d(0);
+    const received = baseFee ? Decimal.max(0, qty.minus(fee)) : qty;
+    const fillAt = trade.time || at;
+    s.fills.push({ id: fillId, orderId: o.id, positionId: p.id, side: o.side, quantity: str(qty), price: str(price), quote: str(quote), commission: str(fee), commissionAsset: trade.commissionAsset, commissionQuote: str(feeQuote), referencePrice: str(price), at: fillAt, executionPhase: 'DECISION' });
+    o.filledQuantity = str(d(o.filledQuantity).plus(qty));
+    if (o.side === 'BUY') {
+      const cost = quote.plus(feeQuote);
+      const priorGross = d(p.entryGrossQuantity ?? p.entryQuantity);
+      s.account.reserved = str(Decimal.max(0, d(s.account.reserved).minus(cost)));
+      o.reservedQuote = str(Decimal.max(0, d(o.reservedQuote).minus(cost)));
+      p.quantity = str(d(p.quantity).plus(received));
+      p.entryQuantity = str(d(p.entryQuantity).plus(received));
+      p.entryGrossQuantity = str(priorGross.plus(qty));
+      p.entryQuote = str(d(p.entryQuote).plus(quote));
+      p.entryReferenceQuote = str(d(p.entryReferenceQuote ?? 0).plus(quote));
+      p.entryFees = str(d(p.entryFees).plus(feeQuote));
+      p.remainingCost = str(d(p.remainingCost).plus(cost));
+      p.averageEntry = str(d(p.entryQuote).div(p.entryGrossQuantity));
+      p.stopLoss = p.plannedStop ?? p.stopLoss;
+      p.takeProfit = p.plannedTarget ?? str(d(p.averageEntry).mul(1 + p.targetDistance));
+      p.highWater = str(Decimal.max(d(p.highWater), price));
+      p.status = 'OPEN';
+      s.ledger.push({ id: `${fillId}:quote`, orderId: o.id, positionId: p.id, asset: 'USDT', availableDelta: '0', reservedDelta: str(cost.neg()), reason: 'LIVE_BUY', at: fillAt });
+      s.ledger.push({ id: `${fillId}:base`, orderId: o.id, positionId: p.id, asset: 'BTC', availableDelta: str(received), reservedDelta: '0', reason: 'LIVE_BUY', at: fillAt });
+    } else {
+      const priorQuantity = d(p.quantity);
+      if (priorQuantity.lte(0)) return;
+      const allocatedCost = d(p.remainingCost).mul(qty).div(priorQuantity);
+      const proceeds = quote.minus(feeQuote);
+      p.remainingCost = str(Decimal.max(0, d(p.remainingCost).minus(allocatedCost)));
+      p.quantity = str(Decimal.max(0, priorQuantity.minus(qty)));
+      p.realizedPnl = str(d(p.realizedPnl).plus(proceeds.minus(allocatedCost)));
+      s.account.dayPnl = str(d(s.account.dayPnl).plus(proceeds.minus(allocatedCost)));
+      s.account.available = str(d(s.account.available).plus(proceeds));
+      s.ledger.push({ id: `${fillId}:quote`, orderId: o.id, positionId: p.id, asset: 'USDT', availableDelta: str(proceeds), reservedDelta: '0', reason: 'LIVE_SELL', at: fillAt });
+      s.ledger.push({ id: `${fillId}:base`, orderId: o.id, positionId: p.id, asset: 'BTC', availableDelta: str(qty.neg()), reservedDelta: '0', reason: 'LIVE_SELL', at: fillAt });
+      if (d(p.quantity).eq(0)) { p.status = 'CLOSED'; p.closedAt = fillAt; p.exitReason = o.reason; }
+      else p.status = 'CLOSING';
+    }
     this.assertInvariants(s);
   }
   equity(s: AccountState, price: number): Decimal {

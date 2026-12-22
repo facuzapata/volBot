@@ -30,6 +30,7 @@ import { AuthGuardV2, jwtSecret } from './api/auth';
 import { RiskPolicy } from './risk/risk-policy';
 import { StrategyApprovalService } from './strategy/approval.service';
 import { BinanceCredentialsService } from './execution/binance-credentials.service';
+import { LiveExecutionService } from './execution/live-execution.service';
 import { TelegramClient } from './notifications/telegram.client';
 import { TelegramCommandsService } from './notifications/telegram-commands.service';
 
@@ -60,6 +61,7 @@ import { TelegramCommandsService } from './notifications/telegram-commands.servi
     RiskPolicy,
     StrategyApprovalService,
     BinanceCredentialsService,
+    LiveExecutionService,
     PublicMarketClient,
     SimulationSettings,
     RedisCacheService,
@@ -73,6 +75,7 @@ import { TelegramCommandsService } from './notifications/telegram-commands.servi
     RiskPolicy,
     StrategyApprovalService,
     BinanceCredentialsService,
+    LiveExecutionService,
     PublicMarketClient,
     SimulationSettings,
     RedisCacheService,

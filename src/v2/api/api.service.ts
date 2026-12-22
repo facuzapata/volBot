@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Optional,
   NotFoundException,
   UnauthorizedException,
   ServiceUnavailableException,
@@ -33,6 +34,7 @@ import { strategyConfiguration, revisionFor } from '../strategy/versions';
 import { DEFAULT_BTC_V3 } from '../strategy/btc-v3.config';
 import { SimulationSettings } from '../market/simulation-settings';
 import { BinanceCredentialsService } from '../execution/binance-credentials.service';
+import { LiveExecutionService } from '../execution/live-execution.service';
 import { telegramStatus } from '../notifications/notification.service';
 import {
   BacktestDto,
@@ -67,6 +69,7 @@ export class ApiService {
     private readonly approvals: StrategyApprovalService,
     private readonly settings:SimulationSettings,
     private readonly credentials: BinanceCredentialsService,
+    @Optional() private readonly live?: LiveExecutionService,
   ) {}
   get db(): DataSource {
     return this.store.db;
@@ -236,12 +239,15 @@ export class ApiService {
   async executionMode(userId: string, mode: 'PAPER' | 'LIVE') {
     const accountId = await this.accountId(userId);
     if (mode === 'LIVE') {
+      if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
       const connection = await this.credentials.verify(userId);
       if (connection.environment === 'LIVE' && !liveTradingEnabled())
         throw new ConflictException('Production LIVE trading is disabled by V2_LIVE_TRADING_ENABLED');
     }
     await this.store.accountTransaction(accountId, async (s) => {
       s.account.executionMode = mode;
+      s.account.entriesEnabled = false;
+      if (mode === 'LIVE') await this.live!.syncAccount(userId, s);
     });
     return this.configuration((await this.state(userId)).account);
   }
@@ -249,14 +255,13 @@ export class ApiService {
     const accountId = await this.accountId(userId);
     const account = (await this.state(userId)).account;
     if (enabled && account.executionMode === 'LIVE') {
+      if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
       const connection = await this.credentials.verify(userId);
       if (connection.environment === 'LIVE' && !liveTradingEnabled())
         throw new ConflictException('Production LIVE trading is disabled by V2_LIVE_TRADING_ENABLED');
-      // The current worker is still the deterministic PAPER execution engine. Refuse rather than
-      // labeling simulated fills as exchange trades until the broker order/reconciliation lifecycle is wired.
-      throw new ConflictException('LIVE order execution is not enabled yet; configure and validate on TESTNET first');
     }
     await this.store.accountTransaction(accountId, async (s) => {
+      if (enabled && s.account.executionMode === 'LIVE') await this.live!.syncAccount(userId, s);
       s.account.entriesEnabled = enabled;
     });
     return this.configuration((await this.state(userId)).account);
@@ -279,6 +284,27 @@ export class ApiService {
   async balance(userId: string) {
     const s = await this.state(userId);
     const last = await this.latest();
+    if (s.account.executionMode === 'LIVE') {
+      if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
+      const remote = await this.live.account(userId);
+      const usdt = remote.balances.find((x) => x.asset === 'USDT') ?? { free: '0', locked: '0' };
+      const btc = remote.balances.find((x) => x.asset === 'BTC') ?? { free: '0', locked: '0' };
+      const totalBTC = new Decimal(btc.free).plus(btc.locked);
+      const assignedBTC = s.positions.reduce((sum, p) => sum.plus(p.quantity), new Decimal(0));
+      const price = last?.data.close || 0;
+      return {
+        mode: 'LIVE',
+        availableUSDT: usdt.free,
+        reservedUSDT: usdt.locked,
+        totalBTC: totalBTC.toFixed(),
+        assignedBTC: assignedBTC.toFixed(),
+        unassignedBTC: totalBTC.minus(assignedBTC).toFixed(),
+        dustBTC: '0',
+        reservedBTC: btc.locked,
+        equityUSDT: new Decimal(usdt.free).plus(usdt.locked).plus(totalBTC.mul(price)).toNumber(),
+        entriesEnabled: s.account.entriesEnabled,
+      };
+    }
     // BTC reservations cover existing inventory; they do not add to the balance.
     const totalBTC = s.ledger
       .filter((entry) => entry.asset === 'BTC')
@@ -311,12 +337,16 @@ export class ApiService {
   }
   async close(userId: string, positionId: string) {
     const id = await this.accountId(userId);
-    await this.store.accountTransaction(id, async (s) => {
+    await this.store.accountTransaction(id, async (s, tx) => {
       if (!s.positions.some((p) => p.id === positionId))
         throw new NotFoundException('Position not found');
       if (Date.now() - s.account.lastCandleTime > 180000)
         throw new ServiceUnavailableException('Wait for position reconciliation before requesting a close');
-      this.paper.requestExit(s, positionId, Date.now(), 'USER_CLOSE');
+      const order = this.paper.requestExit(s, positionId, Date.now(), 'USER_CLOSE');
+      if (order?.executionMode === 'LIVE') {
+        if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
+        await this.store.emit(tx, 'execution.command.v1', id, { accountId: id, orderId: order.id, signalTime: Date.now(), price: 0 }, order.signalId);
+      }
     });
     return (await this.state(userId)).positions.find((p) => p.id === positionId)!;
   }
@@ -324,7 +354,12 @@ export class ApiService {
     const id = await this.accountId(userId);
     await this.store.accountTransaction(id, async (s) => {
       if (!s.orders.some((o) => o.id === orderId)) throw new NotFoundException('Order not found');
-      this.paper.cancel(s, orderId, Date.now());
+      const order = s.orders.find((o) => o.id === orderId)!;
+      if (order.executionMode === 'LIVE') {
+        if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
+        await this.live.cancel(userId, s, orderId, Date.now());
+      }
+      else this.paper.cancel(s, orderId, Date.now());
     });
     return (await this.state(userId)).orders.find((o) => o.id === orderId)!;
   }

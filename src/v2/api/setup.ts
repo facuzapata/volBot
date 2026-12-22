@@ -17,7 +17,7 @@ export function setupApi(app: INestApplication): void {
     new DocumentBuilder()
       .setTitle('VolBot V2 — PAPER ONLY')
       .setDescription(
-        'BTCUSDT simulation API. Monetary values are decimal strings. No live trading routes or credentials.',
+        'BTCUSDT trading API with per-account PAPER or guarded Binance Spot LIVE execution. Monetary values are decimal strings. Credentials are encrypted at rest.',
       )
       .setVersion('2.0.0')
       .addBearerAuth()

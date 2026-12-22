@@ -3,8 +3,8 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID }
 import { DataSource } from 'typeorm';
 import { ExchangeCredentialRow } from '../persistence/entities';
 
-type Environment = 'TESTNET' | 'LIVE';
-type Credentials = { apiKey: string; secret: string; environment: Environment };
+export type Environment = 'TESTNET' | 'LIVE';
+export type Credentials = { apiKey: string; secret: string; environment: Environment };
 
 function key(): Buffer {
   const encoded = process.env.V2_CREDENTIAL_ENCRYPTION_KEY;
@@ -71,6 +71,11 @@ export class BinanceCredentialsService {
     await this.account(this.read(row));
     row.verifiedAt = new Date(); await repo.save(row);
     return { userId, environment: row.environment, verifiedAt: row.verifiedAt, configured: true };
+  }
+  async getCredentials(userId: string): Promise<Credentials> {
+    const row = await this.db.getRepository(ExchangeCredentialRow).findOneBy({ userId });
+    if (!row) throw new ConflictException('Binance credentials are not configured');
+    return this.read(row);
   }
   async status(userId: string) {
     const row = await this.db.getRepository(ExchangeCredentialRow).findOneBy({ userId });

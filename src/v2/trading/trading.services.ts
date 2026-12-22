@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { simulationConfig, selectedStrategy } from '../config';
-import { Candle, isOrderOpen, MarketSignal, isTargetOnlyPosition } from '../domain/model';
+import { Candle, isOrderOpen, isPositionOpen, MarketSignal, isTargetOnlyPosition } from '../domain/model';
 import { DomainEvent } from '../events/contracts';
 import {
   EXECUTION_ADAPTER,
@@ -26,6 +26,7 @@ import { revisionFor, strategyConfiguration } from '../strategy/versions';
 import { shouldPublishSignal } from '../strategy/signal-cadence';
 import { BTC_V5_FIVE_MINUTE_HISTORY } from '../strategy/btc-v5.config';
 import { telegramOrderErrorNotice, telegramSignalNotice, telegramUnprotectedNotice } from '../notifications/telegram-trades';
+import { LiveExecutionService } from '../execution/live-execution.service';
 
 export function alignedHistory(
   history: MarketHistory,
@@ -45,9 +46,12 @@ export class RiskManagerService {
     private readonly policy: RiskPolicy,
     // Retained as an optional dependency while older worker test composition is migrated.
     private readonly _approvals?: StrategyApprovalService,
+    private readonly live?: LiveExecutionService,
   ) {}
   async reserve(accountId: string, signal: MarketSignal, eventId: string): Promise<void> {
     await this.store.accountTransaction(accountId, async (s, tx) => {
+      if (s.account.executionMode === 'LIVE' && this.live)
+        await this.live.syncAccount(s.account.userId, s);
       await this.store.once(tx, `dispatcher:${accountId}`, eventId, async () => {
         const owner = await tx.findOneByOrFail(V2User, { id: s.account.userId });
         if (!owner.active) s.account.entriesEnabled = false;
@@ -99,6 +103,7 @@ export class ExecutionEngineService {
     private readonly store: StoreService,
     @Inject(EXECUTION_ADAPTER) private readonly paper: ExecutionAdapter,
     private readonly _approvals?: StrategyApprovalService,
+    private readonly live?: LiveExecutionService,
   ) {}
   async command(event: DomainEvent<'execution.command.v1'>): Promise<void> {
     const { accountId, orderId, price, signalTime } = event.payload;
@@ -112,18 +117,17 @@ export class ExecutionEngineService {
           const owner=await tx.findOneByOrFail(V2User,{id:s.account.userId});
           if(!owner.active||!s.account.entriesEnabled){o.deferredReason=owner.active?'ENTRIES_PAUSED':'OWNER_INACTIVE';return;}
         }
-        if (Date.now() - signalTime > p.config.signalMaxAgeMs)
-          this.paper.cancel(s, orderId, Date.now());
+        if (Date.now() - signalTime > p.config.signalMaxAgeMs) {
+          if (o.executionMode === 'LIVE' && this.live) await this.live.cancel(s.account.userId, s, orderId, Date.now());
+          else this.paper.cancel(s, orderId, Date.now());
+        }
         else {
           const bar = await tx.findOneBy(CandleRow, { id: `1m:${minute-60000}` });
           const budget=await this.store.causalBudget(tx,minute,Math.min(p.config.participationRate,simulationConfig().participationRate));
-          this.paper.execute(
-            s,
-            orderId,
-            bar?.data.close??price,
-            now,
-            budget,
-          );
+          if (o.executionMode === 'LIVE' && this.live)
+            await this.live.execute(s.account.userId, s, orderId, now);
+          else
+            this.paper.execute(s, orderId, bar?.data.close??price, now, budget);
         }
         if (o.status === 'REJECTED' || o.status === 'CANCELLED')
           await this.store.emit(
@@ -148,6 +152,7 @@ export class PositionManagerService {
     private readonly paper: PaperExecutionAdapter,
     private readonly engine: StrategyEngine,
     private readonly _approvals?: StrategyApprovalService,
+    private readonly live?: LiveExecutionService,
   ) {}
   async price(event: DomainEvent<'market.price.observed.v1'>): Promise<void> {
     const observation = event.payload;
@@ -183,9 +188,15 @@ export class PositionManagerService {
       await this.store.accountTransaction(account.id, async (s, tx) => {
         await this.store.once(tx, `positions:${account.id}`, event.eventId, async () => {
         const owner=await tx.findOneByOrFail(V2User,{id:s.account.userId});
+        const beforeOrders = s.orders.map((o) => ({ id: o.id, status: o.status }));
+        if (this.live && s.positions.some((p) => p.executionMode === 'LIVE' && isPositionOpen(p)))
+          await this.live.reconcile(s.account.userId, s, Date.now());
         const rate=Math.min(simulationConfig().participationRate,...s.positions.map(p=>p.config.participationRate));
         const budget=await this.store.causalBudget(tx,event.payload.candle.openTime,rate);
         this.paper.onCandle(s, event.payload.candle, this.engine.invalidated(history), () => s.account.entriesEnabled&&owner.active,budget);
+        if (this.live)
+          for (const order of s.orders.filter((o) => o.executionMode === 'LIVE' && isOrderOpen(o) && !beforeOrders.some((x) => x.id === o.id)))
+            await this.store.emit(tx, 'execution.command.v1', account.id, { accountId: account.id, orderId: order.id, signalTime: Date.now(), price: Number(event.payload.candle.close) }, order.signalId);
         const v4Closed = s.positions
           .filter((p) => p.strategy === 'btc-v4' && p.status === 'CLOSED' && (p.closedAt ?? 0) > (s.account.v4StopHaltAt ?? 0))
           .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0));

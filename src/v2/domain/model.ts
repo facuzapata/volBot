@@ -150,6 +150,8 @@ export interface ExchangeOrder extends OrderIntent {
   rejection?: string;
   executionRisk?: ExecutionRisk;
   deferredReason?: string;
+  exchangeOrderId?: string;
+  exchangeClientOrderId?: string;
 }
 export interface Fill {
   id: string;
@@ -160,7 +162,7 @@ export interface Fill {
   price: string;
   quote: string;
   commission: string;
-  commissionAsset: 'USDT' | 'BTC';
+  commissionAsset: string;
   commissionQuote?: string;
   referencePrice?: string;
   spreadCostQuote?: string;
@@ -216,6 +218,8 @@ export interface Position {
   closedAt?: number;
   exitReason?: string;
   dynamicTakeProfit?: DynamicTakeProfitState;
+  exchangeProtectionOrderId?: string;
+  exchangeProtectionClientOrderId?: string;
   config: SimulationConfig;
 }
 export interface VirtualAccount {

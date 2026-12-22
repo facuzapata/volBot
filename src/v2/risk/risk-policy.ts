@@ -41,6 +41,11 @@ export class RiskPolicy {
       s.decisions.push({ id: decisionId, accountId: s.account.id, signalId: signal.id, accepted: false, reason, at });
       return { accepted: false, reason };
     }
+    if ((s.account.executionMode ?? 'PAPER') === 'LIVE' && !signal.protection) {
+      const reason = 'LIVE_REQUIRES_NATIVE_PROTECTION';
+      s.decisions.push({ id: decisionId, accountId: s.account.id, signalId: signal.id, accepted: false, reason, at });
+      return { accepted: false, reason };
+    }
     if (![signal.referencePrice,signal.atr,c.tickSize,c.stepSize].every(v=>Number.isFinite(v)&&v>0)||!Number.isFinite(signal.swingLow)) {
       const reason='INVALID_SIGNAL_GEOMETRY';
       s.decisions.push({id:decisionId,accountId:s.account.id,signalId:signal.id,accepted:false,reason,at});

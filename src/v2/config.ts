@@ -29,8 +29,8 @@ export function databaseUrl(): string {
   return url;
 }
 export function simulationConfig(): SimulationConfig {
-  if (process.env.TRADING_MODE && process.env.TRADING_MODE !== 'PAPER')
-    throw new Error('Only PAPER is supported');
+  if (process.env.TRADING_MODE && !['PAPER', 'LIVE'].includes(process.env.TRADING_MODE))
+    throw new Error('TRADING_MODE must be PAPER or LIVE');
   const c = { ...DEFAULT_SIMULATION };
   if (process.env.V2_V6_DYNAMIC_TP_ENABLED === 'true') {
     c.v6DynamicTakeProfit = {

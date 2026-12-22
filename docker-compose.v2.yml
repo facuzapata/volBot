@@ -71,7 +71,7 @@ services:
     command: ["node", "dist/main.js"]
     env_file: [.env.v2]
     environment:
-      TRADING_MODE: PAPER
+      TRADING_MODE: ${TRADING_MODE:-PAPER}
       V2_DATABASE_URL: postgresql://volbot_v2:${V2_POSTGRES_PASSWORD}@postgres:5432/volbot_v2
       V2_REDIS_URL: redis://redis:6379
       V2_API_PORT: 3100
@@ -89,7 +89,7 @@ services:
     command: ["node", "dist/worker.js"]
     env_file: [.env.v2]
     environment:
-      TRADING_MODE: PAPER
+      TRADING_MODE: ${TRADING_MODE:-PAPER}
       V2_DATABASE_URL: postgresql://volbot_v2:${V2_POSTGRES_PASSWORD}@postgres:5432/volbot_v2
       V2_REDIS_URL: redis://redis:6379
       V2_KAFKA_BROKERS: kafka:9092
