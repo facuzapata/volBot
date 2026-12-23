@@ -241,6 +241,8 @@ export class ApiService {
     if (mode === 'LIVE') {
       if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
       const connection = await this.credentials.verify(userId);
+      if (connection.environment !== 'LIVE')
+        throw new ConflictException('LIVE execution requires a verified Binance LIVE connection');
       if (connection.environment === 'LIVE' && !liveTradingEnabled())
         throw new ConflictException('Production LIVE trading is disabled by V2_LIVE_TRADING_ENABLED');
     }
@@ -257,6 +259,8 @@ export class ApiService {
     if (enabled && account.executionMode === 'LIVE') {
       if (!this.live) throw new ServiceUnavailableException('LIVE execution service is not configured');
       const connection = await this.credentials.verify(userId);
+      if (connection.environment !== 'LIVE')
+        throw new ConflictException('LIVE entries require a verified Binance LIVE connection');
       if (connection.environment === 'LIVE' && !liveTradingEnabled())
         throw new ConflictException('Production LIVE trading is disabled by V2_LIVE_TRADING_ENABLED');
     }

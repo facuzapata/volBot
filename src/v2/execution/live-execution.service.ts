@@ -1,7 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { createHash } from 'crypto';
-import { AccountState, ExchangeOrder, isOrderOpen } from '../domain/model';
+import { AccountState, ExchangeOrder, isOrderOpen, isTargetOnlyPosition } from '../domain/model';
 import { liveTradingEnabled } from '../config';
 import { BinanceCredentialsService } from './binance-credentials.service';
 import { BinanceOrder, BinanceSpotClient } from './binance-spot.client';
@@ -153,7 +153,14 @@ export class LiveExecutionService {
 
   private async ensureProtection(client: BinanceSpotClient, state: AccountState, positionId: string, at: number): Promise<void> {
     const position = state.positions.find((x) => x.id === positionId);
-    if (!position || d(position.quantity).lte(0) || d(position.stopLoss).lte(0)) {
+    if (!position || d(position.quantity).lte(0)) {
+      state.account.entriesEnabled = false;
+      throw new Error('LIVE_POSITION_HAS_NO_STOP');
+    }
+    // TARGET_ONLY is an explicit exit rule: it has no stop-loss or time expiry.
+    // In LIVE this intentionally leaves the position unprotected until its target exit.
+    if (isTargetOnlyPosition(position)) return;
+    if (d(position.stopLoss).lte(0)) {
       state.account.entriesEnabled = false;
       throw new Error('LIVE_POSITION_HAS_NO_STOP');
     }

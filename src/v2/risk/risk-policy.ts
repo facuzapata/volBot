@@ -28,7 +28,7 @@ export class RiskPolicy {
     const targetOnly = signal.protection?.exitMode === 'TARGET_ONLY' &&
       ((signal.strategy === 'btc-v5' && c.btcV5?.exitMode === 'TARGET_ONLY') ||
         (signal.strategy === 'btc-v6' && c.btcV6?.exitMode === 'TARGET_ONLY')) &&
-      (s.account.executionMode ?? 'PAPER') === 'PAPER';
+      ((s.account.executionMode ?? 'PAPER') === 'PAPER' || signal.strategy === 'btc-v6');
     const confirmedJump =
       c.btcV5?.entryModel === 'CONFIRMED_JUMP' &&
       signal.conditions.exceptionalImpulse === true &&
@@ -41,7 +41,7 @@ export class RiskPolicy {
       s.decisions.push({ id: decisionId, accountId: s.account.id, signalId: signal.id, accepted: false, reason, at });
       return { accepted: false, reason };
     }
-    if ((s.account.executionMode ?? 'PAPER') === 'LIVE' && !signal.protection) {
+    if ((s.account.executionMode ?? 'PAPER') === 'LIVE' && !signal.protection && !targetOnly) {
       const reason = 'LIVE_REQUIRES_NATIVE_PROTECTION';
       s.decisions.push({ id: decisionId, accountId: s.account.id, signalId: signal.id, accepted: false, reason, at });
       return { accepted: false, reason };

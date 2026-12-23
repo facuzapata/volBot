@@ -257,8 +257,8 @@ export const isOrderOpen = (o: ExchangeOrder): boolean =>
 export const isPositionOpen = (p: Position): boolean =>
   ['OPENING', 'OPEN', 'CLOSING', 'DUST'].includes(p.status);
 
-/** A missing stop is intentional only for an explicitly configured PAPER target-only mode. */
+/** A missing stop is intentional for target-only PAPER positions and BTC-V6 LIVE positions. */
 export const isTargetOnlyPosition = (p: Position): boolean =>
-  p.executionMode === 'PAPER' && p.protectionMode === 'TARGET_ONLY' &&
+  p.protectionMode === 'TARGET_ONLY' && (p.executionMode === 'PAPER' || p.strategy === 'btc-v6') &&
   ((p.strategy === 'btc-v5' && p.config.btcV5?.exitMode === 'TARGET_ONLY') ||
     (p.strategy === 'btc-v6' && p.config.btcV6?.exitMode === 'TARGET_ONLY'));

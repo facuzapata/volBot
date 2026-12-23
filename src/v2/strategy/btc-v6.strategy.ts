@@ -15,7 +15,7 @@ export interface V6Assessment {
   signal?: MarketSignal;
 }
 
-/** Aggressive same-minute crypto momentum entry. PAPER only, target-only. */
+/** Aggressive same-minute crypto momentum entry. PAPER or guarded LIVE, target-only. */
 export class BtcV6Strategy {
   assess(history: MarketHistory, input: SimulationConfig): V6Assessment {
     const config = strategyConfiguration('btc-v6', input);

@@ -113,7 +113,7 @@ export function assessExecutionRisk(
   )
     reason = 'V5_CAPITAL_LOSS_LIMIT';
   else if (
-    // V6 reservations explicitly allow independent target-only PAPER entries
+    // V6 reservations explicitly allow independent target-only entries
     // below earlier entries. Do not reinterpret them as additions to that inventory.
     (!(p.strategy === 'btc-v6' && targetOnly) && s.positions.some(
       (x) => Number(x.quantity) > 0 && x.id !== p.id && reference < Number(x.averageEntry),
