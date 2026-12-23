@@ -131,6 +131,43 @@ describe('Read-only Telegram commands and account isolation', () => {
     }
     expect(chunks.map((chunk) => chunk.replace(/<\/?(?:b|code)>/g, '')).join('')).toBe(content);
   });
+  it('keeps Telegram LIVE summaries and open orders separate from PAPER history', () => {
+    const h = commandHarness();
+    const state = h.states.get('a-0')!;
+    state.account.executionMode = 'LIVE';
+    state.positions[0].executionMode = 'PAPER';
+    state.orders[0].executionMode = 'PAPER';
+    const livePosition = { ...state.positions[0], id: 'live-position', executionMode: 'LIVE' as const, strategy: 'btc-v6' as const, realizedPnl: '4.25' };
+    const liveOrder = { ...state.orders[0], id: 'live-order', positionId: livePosition.id, executionMode: 'LIVE' as const, status: 'PENDING' as const, reason: 'LIVE_ONLY_ORDER' };
+    state.positions.push(livePosition);
+    state.orders.push(liveOrder);
+    const live = { balances: [
+      { asset: 'USDT', free: '321.10', locked: '12.50' },
+      { asset: 'BTC', free: '0.00200000', locked: '0.00010000' },
+    ] };
+    const summary = telegramAccountReply('resumen', 1, state, h.latest.data, Date.now(), live);
+    expect(summary).toContain('321.10 USDT');
+    expect(summary).toContain('12.50 USDT');
+    expect(summary).toContain('0.00210000');
+    expect(summary).toContain('P&amp;L realizado neto: <b>4.25 USDT</b>');
+    expect(summary).not.toContain('5.00 USDT');
+    const orders = telegramAccountReply('ordenes', 1, state, null);
+    expect(orders).toContain('LIVE_ONLY_ORDER');
+    expect(orders).not.toContain('ENTRY');
+  });
+  it('fetches the real Binance balance for a LIVE Telegram summary', async () => {
+    const h = commandHarness();
+    h.states.get('a-0')!.account.executionMode = 'LIVE';
+    const live = { account: jest.fn().mockResolvedValue({ balances: [
+      { asset: 'USDT', free: '321.10', locked: '12.50' },
+      { asset: 'BTC', free: '0.00200000', locked: '0.00010000' },
+    ] }) };
+    await new TelegramCommandsService(h.store, new TelegramClient(), live as never)
+      .handleUpdate(commandBot, commandUpdate('/resumen'));
+    expect(live.account).toHaveBeenCalledWith('u-a');
+    expect(h.emitted[0].payload.text).toContain('321.10 USDT');
+    expect(h.emitted[0].payload.text).toContain('0.00210000');
+  });
   it('paginates long histories and keeps reply chunks below Telegram message limits', () => {
     const h = commandHarness(), state = h.states.get('a-0')!, first = state.positions[0];
     state.positions = Array.from({ length: 12 }, (_, i) => ({ ...first, id: `p-${i}`, strategy: 'btc-v6' }));

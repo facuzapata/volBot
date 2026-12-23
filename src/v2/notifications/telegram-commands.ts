@@ -1,6 +1,7 @@
 import Decimal from 'decimal.js';
 import { AccountState, Candle, isOrderOpen, isPositionOpen, Position } from '../domain/model';
 import { statistics } from '../backtesting/backtesting.engine';
+import type { BinanceAccount } from '../execution/binance-spot.client';
 import { telegramBold as bold, telegramCode as code, telegramEscape as escape, telegramLabel as label } from './telegram-format';
 
 export type TelegramCommand = 'help' | 'abiertas' | 'ordenes' | 'btc' | 'resumen';
@@ -51,12 +52,32 @@ function exitState(position: Position, state: AccountState): string {
   return 'BTC comprado; esperando las condiciones de salida. Venta todavía sin solicitar.';
 }
 export function telegramAccountReply(command: TelegramCommand, page: number, state: AccountState | null,
-  candle: Candle | null, now = Date.now()): string {
+  candle: Candle | null, now = Date.now(), liveAccount?: BinanceAccount): string {
   if (command === 'btc') return quote(candle, now);
   if (!state) return 'Tu usuario no tiene una cuenta de trading disponible.';
+  const executionMode = state.account.executionMode ?? 'PAPER';
+  const orders = state.orders.filter((order) => (order.executionMode ?? 'PAPER') === executionMode);
+  const orderIds = new Set(orders.map((order) => order.id));
+  const positions = state.positions.filter((position) => (position.executionMode ?? 'PAPER') === executionMode);
+  const positionIds = new Set(positions.map((position) => position.id));
+  state = {
+    ...state,
+    account: liveAccount ? {
+      ...state.account,
+      available: liveAccount.balances.find((balance) => balance.asset === 'USDT')?.free ?? '0',
+      reserved: liveAccount.balances.find((balance) => balance.asset === 'USDT')?.locked ?? '0',
+    } : state.account,
+    positions,
+    orders,
+    fills: state.fills.filter((fill) => orderIds.has(fill.orderId)),
+    ledger: state.ledger.filter((entry) => orderIds.has(entry.orderId) && positionIds.has(entry.positionId)),
+  };
   if (command === 'resumen') {
-    const totalBTC = state.ledger.filter((e) => e.asset === 'BTC')
-      .reduce((sum, e) => sum.plus(e.availableDelta).plus(e.reservedDelta), new Decimal(0));
+    const remoteBTC = liveAccount?.balances.find((balance) => balance.asset === 'BTC');
+    const totalBTC = remoteBTC
+      ? new Decimal(remoteBTC.free).plus(remoteBTC.locked)
+      : state.ledger.filter((e) => e.asset === 'BTC')
+        .reduce((sum, e) => sum.plus(e.availableDelta).plus(e.reservedDelta), new Decimal(0));
     const net = state.positions.reduce((sum, p) => sum.plus(p.realizedPnl), new Decimal(0));
     const closed = state.positions.filter((p) => p.status === 'CLOSED');
     const wins = closed.filter((p) => new Decimal(p.realizedPnl).gt(0)).length;
@@ -72,7 +93,9 @@ export function telegramAccountReply(command: TelegramCommand, page: number, sta
       `P&amp;L realizado neto: ${bold(`${money(net)} USDT`)}`,
       ...(stats ? [`P&amp;L abierto: ${bold(`${money(stats.unrealizedPnl)} USDT`)}`,
         '<i>Sin comisión futura de venta.</i>',
-        `Equity estimada: ${bold(`${money(stats.equity)} USDT`)}`] : ['P&amp;L abierto y equity: sin precio disponible.']),
+        `Equity estimada: ${bold(`${money(liveAccount && candle
+          ? new Decimal(state.account.available).plus(state.account.reserved).plus(totalBTC.mul(candle.close))
+          : stats.equity)} USDT`)}`] : ['P&amp;L abierto y equity: sin precio disponible.']),
       `Cierres: ${closed.length} · ganadores: ${wins} · perdedores: ${losses} · neutros: ${closed.length - wins - losses}`, '',
       '⚙️ <b>Operativa</b>',
       `Entradas: ${state.account.entriesEnabled ? '🟢 habilitadas' : '⏸ pausadas'} · ticket: ${money(state.account.usdtPerTrade)} USDT`,

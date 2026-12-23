@@ -68,8 +68,9 @@ export class NotificationServiceV2 {
       await this.store.db.transaction(async (tx) => {
         await this.store.once(tx, `daily:${row.id}`, day, async () => {
           const state = await this.store.readAccount(row.id, tx);
+          const executionMode = state.account.executionMode ?? 'PAPER';
           const closed = state.positions.filter(
-            (p) => p.status === 'CLOSED' && p.closedAt && new Date(p.closedAt).toISOString().slice(0, 10) === day,
+            (p) => (p.executionMode ?? 'PAPER') === executionMode && p.status === 'CLOSED' && p.closedAt && new Date(p.closedAt).toISOString().slice(0, 10) === day,
           );
           const net = closed.reduce((n, p) => n + Number(p.realizedPnl), 0);
           await this.store.emit(

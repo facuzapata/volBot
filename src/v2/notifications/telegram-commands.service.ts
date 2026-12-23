@@ -1,9 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { QueryRunner } from 'typeorm';
 import { StoreService } from '../persistence/store.service';
 import { CandleRow, V2User, VirtualAccountRow } from '../persistence/entities';
 import { TelegramClient, TelegramDeliveryError, TelegramUpdate } from './telegram.client';
 import { parseTelegramCommand, splitTelegramReply, telegramAccountReply, telegramHelp } from './telegram-commands';
+import { LiveExecutionService } from '../execution/live-execution.service';
 
 interface BotIdentity { id: number; username: string; is_bot: boolean }
 export class TelegramPollingUnavailable extends Error {
@@ -21,7 +22,11 @@ export class TelegramCommandsService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private wake?: () => void;
   ready = false;
-  constructor(private readonly store: StoreService, private readonly telegram: TelegramClient) {}
+  constructor(
+    private readonly store: StoreService,
+    private readonly telegram: TelegramClient,
+    @Optional() private readonly live?: LiveExecutionService,
+  ) {}
   onModuleInit(): void {
     if (process.env.V2_TELEGRAM_ENABLED !== 'true' || process.env.V2_TELEGRAM_COMMANDS_ENABLED === 'false') return;
     if (!process.env.V2_TELEGRAM_BOT_TOKEN?.trim()) {
@@ -143,7 +148,10 @@ export class TelegramCommandsService implements OnModuleInit, OnModuleDestroy {
           const state = account ? await this.store.readAccount(account.id, tx) : null;
           const candle = parsed.command === 'btc' || parsed.command === 'resumen'
             ? await tx.getRepository(CandleRow).findOne({ where: { timeframe: '1m' }, order: { openTime: 'DESC' } }) : null;
-          text = telegramAccountReply(parsed.command, parsed.page, state, candle?.data ?? null);
+          const liveAccount = state?.account.executionMode === 'LIVE' && parsed.command === 'resumen'
+            ? await this.live?.account(owner.id)
+            : undefined;
+          text = telegramAccountReply(parsed.command, parsed.page, state, candle?.data ?? null, Date.now(), liveAccount);
         }
         const replyId = `telegram-reply:${bot.id}:${receipt}`;
         for (const [index, chunk] of splitTelegramReply(text).entries()) {
