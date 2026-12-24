@@ -119,6 +119,22 @@ describe('Account summary inventory and outcomes', () => {
       closedTrades: 0, winningTrades: 0, losingTrades: 0, breakevenTrades: 0,
     });
   });
+  it('separates PAPER history from LIVE statistics', () => {
+    const state = bought();
+    const paperPosition = state.positions[0];
+    state.positions.push({
+      ...paperPosition,
+      id: 'live-closed',
+      executionMode: 'LIVE',
+      status: 'CLOSED',
+      quantity: '0',
+      realizedPnl: '7',
+      closedAt: signal().candleTime + 2,
+    });
+    expect(statistics(state, 100000, [], 'LIVE')).toMatchObject({
+      mode: 'LIVE', closedTrades: 1, netRealizedPnl: 7,
+    });
+  });
   it('preserves the sign of decimal outcomes without numeric underflow', () => {
     const state = bought();
     const position = state.positions[0];

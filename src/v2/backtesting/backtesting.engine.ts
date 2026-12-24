@@ -33,16 +33,27 @@ export interface BacktestOptions {
   config?: Partial<SimulationConfig>;
   allowDataGaps?: boolean;
 }
-export function statistics(s: AccountState, lastPrice: number, equityCurve: number[] = []) {
-  const closed = s.positions.filter((p) => p.status === 'CLOSED');
+export function statistics(
+  s: AccountState,
+  lastPrice: number,
+  equityCurve: number[] = [],
+  mode?: 'PAPER' | 'LIVE',
+) {
+  const positions = mode
+    ? s.positions.filter((p) => (p.executionMode ?? 'PAPER') === mode)
+    : s.positions;
+  const positionIds = new Set(positions.map((p) => p.id));
+  const fills = mode ? s.fills.filter((f) => positionIds.has(f.positionId)) : s.fills;
+  const scoped = mode ? { ...s, positions, fills } : s;
+  const closed = positions.filter((p) => p.status === 'CLOSED');
   // Execution has already deducted acquisition costs and exit commissions.
   // Compare the stored decimal directly, without rounding small outcomes to zero.
   const wins = closed.filter((p) => new Decimal(p.realizedPnl).gt(0));
   const losses = closed.filter((p) => new Decimal(p.realizedPnl).lt(0));
   const positive = wins.reduce((n, p) => n + Number(p.realizedPnl), 0);
   const negative = -losses.reduce((n, p) => n + Number(p.realizedPnl), 0);
-  const net = s.positions.reduce((n, p) => n + Number(p.realizedPnl), 0);
-  const unrealized = s.positions.reduce(
+  const net = positions.reduce((n, p) => n + Number(p.realizedPnl), 0);
+  const unrealized = positions.reduce(
     (n, p) => n + Number(p.quantity) * lastPrice - Number(p.remainingCost),
     0,
   );
@@ -59,12 +70,12 @@ export function statistics(s: AccountState, lastPrice: number, equityCurve: numb
     regimes[p.regime].netPnl += Number(p.realizedPnl);
   }
   return {
-    mode: 'PAPER',
+    mode: mode ?? 'PAPER',
     closedTrades: closed.length,
     winningTrades: wins.length,
     losingTrades: losses.length,
     breakevenTrades: closed.length - wins.length - losses.length,
-    openPositions: s.positions.filter(isPositionOpen).length,
+    openPositions: positions.filter(isPositionOpen).length,
     netRealizedPnl: net,
     unrealizedPnl: unrealized,
     equity: Number(s.account.initialCapital) + net + unrealized,
@@ -79,10 +90,10 @@ export function statistics(s: AccountState, lastPrice: number, equityCurve: numb
       ? closed.reduce((n, p) => n + p.closedAt! - p.openedAt, 0) / closed.length
       : 0,
     immobilizedCapital:
-      Number(s.account.reserved) + s.positions.reduce((n, p) => n + Number(p.remainingCost), 0),
-    totalCommissions: s.fills.reduce((n, f) => n + Number(f.commissionQuote ?? f.commission), 0),
+      Number(scoped.account.reserved) + positions.reduce((n, p) => n + Number(p.remainingCost), 0),
+    totalCommissions: fills.reduce((n, f) => n + Number(f.commissionQuote ?? f.commission), 0),
     regimes,
-    v5Recovery: v5RecoverySummary(s),
+    v5Recovery: v5RecoverySummary(scoped),
   };
 }
 /** Incremental aggregation emits only complete UTC-aligned buckets. */

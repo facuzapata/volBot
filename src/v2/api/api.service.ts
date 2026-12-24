@@ -347,7 +347,7 @@ export class ApiService {
   async stats(userId: string) {
     const s = await this.state(userId);
     const last = await this.latest();
-    return statistics(s, last?.data.close || 0);
+    return statistics(s, last?.data.close || 0, [], s.account.executionMode);
   }
   async close(userId: string, positionId: string) {
     const id = await this.accountId(userId);
