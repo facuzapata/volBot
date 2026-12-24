@@ -84,4 +84,36 @@ describe('Binance LIVE execution boundary', () => {
     expect(state.positions[0].exchangeProtectionOrderId).toBeUndefined();
     expect(global.fetch).toHaveBeenCalledTimes(2);
   });
+
+  it('classifies a sub-lot LIVE sell remainder as dust without pausing entries', async () => {
+    process.env.V2_LIVE_TRADING_ENABLED = 'true';
+    const state = newAccount('dust-live', 'u', 500, 2, 30);
+    state.account.entriesEnabled = true;
+    const paper = new PaperExecutionAdapter();
+    const sig = signal('dust-live-entry');
+    expect(paper.reserve(state, sig, sig.candleTime).accepted).toBe(true);
+    state.account.executionMode = 'LIVE';
+    const position = state.positions[0];
+    position.executionMode = 'LIVE';
+    position.quantity = '0.00000958';
+    position.status = 'CLOSING';
+    const order = {
+      id: `${position.id}:exit:0`, accountId: state.account.id, positionId: position.id,
+      signalId: position.signalId, side: 'SELL' as const, type: 'MARKET' as const,
+      executionMode: 'LIVE' as const, quantity: position.quantity, filledQuantity: '0',
+      reservedQuote: '0', status: 'PENDING' as const, reason: 'TAKE_PROFIT', createdAt: sig.candleTime,
+    };
+    state.orders.push(order);
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(response({
+      symbols: [{ symbol: 'BTCUSDT', status: 'TRADING', filters: [{ filterType: 'LOT_SIZE', stepSize: '0.00001', minQty: '0.00001' }] }],
+    }));
+    const credentials = { getCredentials: jest.fn().mockResolvedValue({ apiKey: 'key', secret: 'secret', environment: 'LIVE' }) };
+    const live = new LiveExecutionService(credentials as never, paper);
+
+    await live.execute('u', state, order.id, sig.candleTime);
+
+    expect(order.status).toBe('REJECTED');
+    expect(position.status).toBe('DUST');
+    expect(state.account.entriesEnabled).toBe(true);
+  });
 });

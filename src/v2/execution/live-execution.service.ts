@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import { AccountState, ExchangeOrder, isOrderOpen, isTargetOnlyPosition } from '../domain/model';
 import { liveTradingEnabled } from '../config';
 import { BinanceCredentialsService } from './binance-credentials.service';
-import { BinanceOrder, BinanceSpotClient } from './binance-spot.client';
+import { BinanceOrder, BinanceSpotClient, BinanceSpotError } from './binance-spot.client';
 import { PaperExecutionAdapter } from './paper-execution.adapter';
 
 const d = (value: Decimal.Value) => new Decimal(value);
@@ -70,9 +70,17 @@ export class LiveExecutionService {
       const response = await client.marketOrder('BTCUSDT', order.side, quantity.toFixed(8), id);
       await this.applyResponse(client, state, order, response, at);
     } catch (error) {
-      order.status = 'UNKNOWN';
-      order.rejection = error instanceof Error ? error.message.slice(0, 200) : 'BINANCE_REQUEST_UNKNOWN';
-      state.account.entriesEnabled = false;
+      const message = error instanceof Error ? error.message.slice(0, 200) : 'BINANCE_REQUEST_UNKNOWN';
+      // A completed sell can leave less than Binance's LOT_SIZE or NOTIONAL
+      // filter. That is exchange dust, not an uncertain order execution. Do
+      // not pause the account or leave the position in CLOSING forever.
+      if (order.side === 'SELL' && this.isExpectedDustRejection(error)) {
+        this.paper.reject(state, orderId, at, 'BINANCE_DUST');
+      } else {
+        order.status = 'UNKNOWN';
+        order.rejection = message;
+        state.account.entriesEnabled = false;
+      }
     }
   }
 
@@ -104,6 +112,14 @@ export class LiveExecutionService {
         if (order.status === 'FILLED') {
           this.paper.releaseExternalReservation(state, order.id);
           if (order.side === 'BUY') await this.ensureProtection(client, state, order.positionId, at);
+          else {
+            const position = state.positions.find((x) => x.id === order.positionId);
+            if (position && d(position.quantity).eq(0) && position.status !== 'CLOSED') {
+              position.status = 'CLOSED';
+              position.closedAt = at;
+              position.exitReason = order.reason;
+            }
+          }
         }
       } catch (error) {
         order.status = 'UNKNOWN';
@@ -149,6 +165,11 @@ export class LiveExecutionService {
       this.paper.releaseExternalReservation(state, order.id);
       if (order.side === 'BUY') await this.ensureProtection(client, state, order.positionId, at);
     }
+  }
+
+  private isExpectedDustRejection(error: unknown): boolean {
+    if (!(error instanceof BinanceSpotError)) return false;
+    return error.code === -1013 || /LOT_SIZE|MIN_NOTIONAL|NOTIONAL|min(?:imum)? quantity/i.test(error.message);
   }
 
   private async ensureProtection(client: BinanceSpotClient, state: AccountState, positionId: string, at: number): Promise<void> {

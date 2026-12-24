@@ -294,7 +294,17 @@ export class ApiService {
       const usdt = remote.balances.find((x) => x.asset === 'USDT') ?? { free: '0', locked: '0' };
       const btc = remote.balances.find((x) => x.asset === 'BTC') ?? { free: '0', locked: '0' };
       const totalBTC = new Decimal(btc.free).plus(btc.locked);
-      const assignedBTC = s.positions.reduce((sum, p) => sum.plus(p.quantity), new Decimal(0));
+      const localAssignedBTC = s.positions
+        .filter((p) => p.status !== 'CLOSED' && p.status !== 'REJECTED')
+        .reduce((sum, p) => sum.plus(p.quantity), new Decimal(0));
+      // Never report more assigned inventory than Binance actually owns. This
+      // keeps a stale local dust row from looking like a live exchange
+      // position while reconciliation is catching up.
+      const assignedBTC = Decimal.min(totalBTC, localAssignedBTC);
+      const localDustBTC = s.positions
+        .filter((p) => p.status === 'DUST')
+        .reduce((sum, p) => sum.plus(p.quantity), new Decimal(0));
+      const dustBTC = Decimal.min(assignedBTC, localDustBTC);
       const price = last?.data.close || 0;
       return {
         mode: 'LIVE',
@@ -303,7 +313,7 @@ export class ApiService {
         totalBTC: totalBTC.toFixed(),
         assignedBTC: assignedBTC.toFixed(),
         unassignedBTC: totalBTC.minus(assignedBTC).toFixed(),
-        dustBTC: '0',
+        dustBTC: dustBTC.toFixed(),
         reservedBTC: btc.locked,
         equityUSDT: new Decimal(usdt.free).plus(usdt.locked).plus(totalBTC.mul(price)).toNumber(),
         entriesEnabled: s.account.entriesEnabled,

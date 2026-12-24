@@ -132,7 +132,7 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
     // Notional applies to the original order, not each partial fill.
     if (d(o.filledQuantity).eq(0) && d(o.quantity).mul(price).lt(c.minNotional)) {
       terminal(s, o, 'REJECTED', at, 'FILTER_NOTIONAL');
-      if (o.side === 'SELL') p.status = 'DUST';
+      if (o.side === 'SELL' && d(p.quantity).gt(0)) p.status = 'DUST';
       return;
     }
     const fillId = `${o.id}:${at}:${o.filledQuantity}`;
@@ -429,6 +429,17 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
   reject(s: AccountState, orderId: string, at: number, reason: string): void {
     const o = s.orders.find((x) => x.id === orderId);
     if (o) terminal(s, o, 'REJECTED', at, reason);
+    const p = o && s.positions.find((x) => x.id === o.positionId);
+    if (p && o?.side === 'SELL') {
+      if (d(p.quantity).gt(0)) {
+        p.status = 'DUST';
+        p.exitReason = reason;
+      } else {
+        p.status = 'CLOSED';
+        p.closedAt = at;
+        p.exitReason = reason;
+      }
+    }
   }
   releaseExternalReservation(s: AccountState, orderId: string): void {
     const o = s.orders.find((x) => x.id === orderId);
@@ -486,8 +497,16 @@ export class PaperExecutionAdapter implements ExecutionAdapter {
       s.account.available = str(d(s.account.available).plus(proceeds));
       s.ledger.push({ id: `${fillId}:quote`, orderId: o.id, positionId: p.id, asset: 'USDT', availableDelta: str(proceeds), reservedDelta: '0', reason: 'LIVE_SELL', at: fillAt });
       s.ledger.push({ id: `${fillId}:base`, orderId: o.id, positionId: p.id, asset: 'BTC', availableDelta: str(qty.neg()), reservedDelta: '0', reason: 'LIVE_SELL', at: fillAt });
-      if (d(p.quantity).eq(0)) { p.status = 'CLOSED'; p.closedAt = fillAt; p.exitReason = o.reason; }
-      else p.status = 'CLOSING';
+      if (d(p.quantity).eq(0)) {
+        p.status = 'CLOSED';
+        p.closedAt = fillAt;
+        p.exitReason = o.reason;
+      } else {
+        const untradable = d(p.quantity).lt(p.config.minQty) ||
+          d(p.quantity).mul(price).lt(p.config.minNotional);
+        p.status = untradable && d(o.filledQuantity).gte(o.quantity) ? 'DUST' : 'CLOSING';
+        if (p.status === 'DUST') p.exitReason = 'BINANCE_DUST';
+      }
     }
     this.assertInvariants(s);
   }

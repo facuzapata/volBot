@@ -255,7 +255,10 @@ export interface AccountState {
 export const isOrderOpen = (o: ExchangeOrder): boolean =>
   ['PENDING', 'PARTIALLY_FILLED', 'UNKNOWN'].includes(o.status);
 export const isPositionOpen = (p: Position): boolean =>
-  ['OPENING', 'OPEN', 'CLOSING', 'DUST'].includes(p.status);
+  // DUST is inventory that Binance cannot trade with the current symbol
+  // filters. It remains visible in history/balance, but must not consume a
+  // simultaneous-position slot or prevent a new entry.
+  ['OPENING', 'OPEN', 'CLOSING'].includes(p.status);
 
 /** A missing stop is intentional for target-only PAPER positions and BTC-V6 LIVE positions. */
 export const isTargetOnlyPosition = (p: Position): boolean =>

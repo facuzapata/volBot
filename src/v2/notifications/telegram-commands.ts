@@ -99,7 +99,7 @@ export function telegramAccountReply(command: TelegramCommand, page: number, sta
       `Cierres: ${closed.length} · ganadores: ${wins} · perdedores: ${losses} · neutros: ${closed.length - wins - losses}`, '',
       '⚙️ <b>Operativa</b>',
       `Entradas: ${state.account.entriesEnabled ? '🟢 habilitadas' : '⏸ pausadas'} · ticket: ${money(state.account.usdtPerTrade)} USDT`,
-      `Posiciones abiertas (incluye polvo): ${state.positions.filter(isPositionOpen).length}`, '',
+      `Posiciones abiertas: ${state.positions.filter(isPositionOpen).length}`, '',
       quote(candle, now), '', '📂 Ver posiciones: /abiertas · 📋 Ver órdenes: /ordenes',
     ].join('\n');
   }
