@@ -44,8 +44,15 @@ export function statistics(
     : s.positions;
   const positionIds = new Set(positions.map((p) => p.id));
   const fills = mode ? s.fills.filter((f) => positionIds.has(f.positionId)) : s.fills;
-  const scoped = mode ? { ...s, positions, fills } : s;
-  const closed = positions.filter((p) => p.status === 'CLOSED');
+  const orders = mode ? s.orders.filter((o) => (o.executionMode ?? 'PAPER') === mode) : s.orders;
+  const scoped = mode ? { ...s, positions, fills, orders } : s;
+  // A completed SELL may leave an exchange dust remainder. That position is
+  // no longer an open slot, and its realized result belongs in trade totals.
+  const settledDust = new Set(orders
+    .filter((o) => o.side === 'SELL' && o.status === 'FILLED')
+    .map((o) => o.positionId));
+  const closed = positions.filter((p) => p.status === 'CLOSED' ||
+    (p.status === 'DUST' && settledDust.has(p.id)));
   // Execution has already deducted acquisition costs and exit commissions.
   // Compare the stored decimal directly, without rounding small outcomes to zero.
   const wins = closed.filter((p) => new Decimal(p.realizedPnl).gt(0));
