@@ -79,9 +79,17 @@ export function telegramAccountReply(command: TelegramCommand, page: number, sta
       : state.ledger.filter((e) => e.asset === 'BTC')
         .reduce((sum, e) => sum.plus(e.availableDelta).plus(e.reservedDelta), new Decimal(0));
     const net = state.positions.reduce((sum, p) => sum.plus(p.realizedPnl), new Decimal(0));
-    const closed = state.positions.filter((p) => p.status === 'CLOSED');
+    // A fully executed SELL can leave an exchange dust remainder. It is not
+    // an open slot anymore, but it still has a DUST status locally. Count it
+    // as a completed result so the realized P&L and closure counters agree.
+    const settledDust = new Set(state.orders
+      .filter((o) => o.side === 'SELL' && o.status === 'FILLED')
+      .map((o) => o.positionId));
+    const closed = state.positions.filter((p) => p.status === 'CLOSED' ||
+      (p.status === 'DUST' && settledDust.has(p.id)));
     const wins = closed.filter((p) => new Decimal(p.realizedPnl).gt(0)).length;
     const losses = closed.filter((p) => new Decimal(p.realizedPnl).lt(0)).length;
+    const dustClosures = closed.filter((p) => p.status === 'DUST').length;
     const stats = candle ? statistics(state, candle.close) : null;
     const resultIcon = net.gt(0) ? '🟢' : net.lt(0) ? '🔴' : '⚪';
     return ['📊 <b>VolBot · Resumen de cuenta</b>', label(state.account.executionMode ?? 'PAPER'), '',
@@ -96,7 +104,7 @@ export function telegramAccountReply(command: TelegramCommand, page: number, sta
         `Equity estimada: ${bold(`${money(liveAccount && candle
           ? new Decimal(state.account.available).plus(state.account.reserved).plus(totalBTC.mul(candle.close))
           : stats.equity)} USDT`)}`] : ['P&amp;L abierto y equity: sin precio disponible.']),
-      `Cierres: ${closed.length} · ganadores: ${wins} · perdedores: ${losses} · neutros: ${closed.length - wins - losses}`, '',
+      `Cierres: ${closed.length} · ganadores: ${wins} · perdedores: ${losses} · neutros: ${closed.length - wins - losses}${dustClosures ? ` · remanentes mínimos: ${dustClosures}` : ''}`, '',
       '⚙️ <b>Operativa</b>',
       `Entradas: ${state.account.entriesEnabled ? '🟢 habilitadas' : '⏸ pausadas'} · ticket: ${money(state.account.usdtPerTrade)} USDT`,
       `Posiciones abiertas: ${state.positions.filter(isPositionOpen).length}`, '',

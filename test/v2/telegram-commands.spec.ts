@@ -155,6 +155,20 @@ describe('Read-only Telegram commands and account isolation', () => {
     expect(orders).toContain('LIVE_ONLY_ORDER');
     expect(orders).not.toContain('ENTRY');
   });
+  it('counts a filled SELL with a dust remainder as a completed result', () => {
+    const h = commandHarness();
+    const state = h.states.get('a-0')!;
+    const position = state.positions[0];
+    position.status = 'DUST';
+    position.realizedPnl = '4.25';
+    state.orders.push({
+      ...state.orders[0], id: 'dust-sell', side: 'SELL', status: 'FILLED',
+      positionId: position.id, quantity: '0.00005', filledQuantity: '0.00005',
+      reservedQuote: '0', reason: 'TAKE_PROFIT',
+    });
+    const summary = telegramAccountReply('resumen', 1, state, h.latest.data);
+    expect(summary).toContain('Cierres: 1 · ganadores: 1 · perdedores: 0 · neutros: 0 · remanentes mínimos: 1');
+  });
   it('fetches the real Binance balance for a LIVE Telegram summary', async () => {
     const h = commandHarness();
     h.states.get('a-0')!.account.executionMode = 'LIVE';
