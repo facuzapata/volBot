@@ -21,7 +21,7 @@ export interface BtcV6Parameters {
 export const DEFAULT_BTC_V6: Readonly<BtcV6Parameters> = {
   revision: BTC_V6_REVISION,
   exitMode: 'TARGET_ONLY',
-  targetFraction: 0.004,
+  targetFraction: 0.006,
   minNetTargetFraction: 0.001,
   trendEmaFast: 9,
   trendEmaSlow: 21,
